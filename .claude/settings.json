@@ -1,0 +1,42 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm -v)",
+      "Bash(npx -v)",
+      "Bash(npm ping *)",
+      "Bash(npm config *)",
+      "Bash(npm init *)",
+      "Bash(npm install *)",
+      "Bash(npx prisma *)",
+      "Bash(npm view *)",
+      "Bash(npx nest *)",
+      "Bash(node dist/main.js)",
+      "Bash(curl -s http://localhost:3000/rates/today)",
+      "Bash(curl -s -m 5 -o - -w \"\\\\nHTTP_STATUS:%{http_code}\\\\n\" http://localhost:3000/rates/today)",
+      "Bash(curl -s -X POST http://localhost:3000/rates/usdt -H \"Content-Type: application/json\" -d '{\"rate\": 850.5}')",
+      "Bash(curl -s -X POST http://localhost:3000/transactions -H 'Content-Type: application/json' -d '{ *)",
+      "Bash(curl -s \"http://localhost:3000/transactions?type=expense&page=1&limit=10\")",
+      "Bash(curl -s \"http://localhost:3000/summary\")",
+      "Bash(python3 -c ' *)",
+      "Bash(node -e ' *)",
+      "Bash(curl -s -X POST http://localhost:3000/transactions/upload -F 'file=@test.png;type=image/png' -F type=expense -F date=2026-08-16 -F amountOriginal=10 -F currencyOriginal=USDT -F category=comida -F description=almuerzo -F paymentMethod=binance)",
+      "Bash(curl -s -o /dev/null -w \"HTTP %{http_code}, size %{size_download} bytes\\\\n\" http://localhost:3000/uploads/70495e2f-6771-42b2-93d2-93f165a2b57b.png)",
+      "Bash(curl -s -X PATCH http://localhost:3000/transactions/166f75db-a148-45a6-9ff7-06312a079b24 -H \"Content-Type: application/json\" -d '{\"description\":\"factura de luz de julio \\(corregida\\)\"}')",
+      "Bash(curl -s -o /dev/null -w \"HTTP %{http_code}\\\\n\" -X DELETE http://localhost:3000/transactions/6e247dae-d799-4600-8823-4bdaf3f9d6da)",
+      "Bash(curl -s -o /dev/null -w \"HTTP %{http_code}\\\\n\" http://localhost:3000/transactions/no-existe)",
+      "Bash(curl -s -X DELETE http://localhost:3000/transactions/166f75db-a148-45a6-9ff7-06312a079b24 -o /dev/null -w \"HTTP %{http_code}\\\\n\")",
+      "Bash(curl -s -X DELETE http://localhost:3000/transactions/1d67cc8d-372c-47d8-a69f-6ec4de26033a -o /dev/null -w \"HTTP %{http_code}\\\\n\")",
+      "Bash(rm -f test.png uploads/70495e2f-6771-42b2-93d2-93f165a2b57b.png)",
+      "Bash(npx eslint *)",
+      "Bash(node -e \"require.resolve\\('@eslint/js'\\)\")",
+      "Bash(rm -rf dist)",
+      "Bash(echo \"EXIT:$?\")",
+      "Bash(npx tsc *)",
+      "Bash(rm -f tsconfig.build.tsbuildinfo)",
+      "Bash(rm -rf dist *.tsbuildinfo)",
+      "Bash(echo \"BUILD EXIT:$?\")",
+      "Bash(netstat -ano)",
+      "Bash(taskkill //PID 19584 //F)"
+    ]
+  }
+}

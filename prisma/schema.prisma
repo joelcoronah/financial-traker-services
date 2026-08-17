@@ -1,0 +1,76 @@
+// Prisma schema — app personal de finanzas (Venezuela)
+// DB: SQLite (uso local, sin necesidad de levantar Postgres)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum TransactionType {
+  income
+  expense
+}
+
+enum CurrencyCode {
+  VES
+  USD
+  EUR
+  USDT
+}
+
+// Transacción individual (ingreso o gasto).
+// El snapshot de tasas (rateSnapshot) y el monto ya convertido (amountVES)
+// se guardan tal cual estaban al momento de crear el registro, para que el
+// histórico no se distorsione cuando las tasas cambien más adelante.
+model Transaction {
+  id       String           @id @default(uuid())
+  type     TransactionType
+  date     DateTime // fecha "real" de la transacción (puede diferir de createdAt)
+
+  amountOriginal   Float
+  currencyOriginal CurrencyCode
+
+  // JSON serializado: { usdBcv, eurBcv, usdt, date }
+  // Tasas vigentes en el momento de creación. Nunca se recalcula después.
+  rateSnapshot String
+
+  // Monto ya convertido a VES usando rateSnapshot. Se guarda (no se deriva
+  // en cada lectura) para que quede fijo en el tiempo.
+  amountVES Float
+
+  category    String
+  description String
+  paymentMethod String?
+
+  receiptImageUrl String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([date])
+  @@index([type])
+  @@index([category])
+  @@index([currencyOriginal])
+}
+
+// Histórico de tasas oficiales BCV (una por consulta/día), usado como cache
+// para no golpear la API externa en cada request y como respaldo histórico.
+model RateSnapshot {
+  id      String   @id @default(uuid())
+  date    String // fecha reportada por la fuente (ej. "Junio - 2026")
+  usdBcv  Float
+  eurBcv  Float
+
+  // Tasa paralela/cripto. No proviene del BCV; se setea manualmente por
+  // ahora (ver RatesModule). Puede quedar null si aún no se ha seteado.
+  usdt Float?
+
+  source    String
+  fetchedAt DateTime @default(now())
+
+  @@index([fetchedAt])
+}
