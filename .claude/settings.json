@@ -36,7 +36,8 @@
       "Bash(rm -rf dist *.tsbuildinfo)",
       "Bash(echo \"BUILD EXIT:$?\")",
       "Bash(netstat -ano)",
-      "Bash(taskkill //PID 19584 //F)"
+      "Bash(taskkill //PID 19584 //F)",
+      "Bash(curl -s \"https://api.binance.com/api/v3/ticker/price?symbol=EURUSDT\")"
     ]
   }
 }

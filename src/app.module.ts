@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { ScheduleModule } from '@nestjs/schedule';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'path';
 import configuration from './config/configuration';
@@ -14,6 +15,7 @@ import { SummaryModule } from './summary/summary.module';
       isGlobal: true,
       load: [configuration],
     }),
+    ScheduleModule.forRoot(),
     // Sirve /uploads como archivos estáticos (ej. http://localhost:3000/uploads/<archivo>)
     ServeStaticModule.forRootAsync({
       useFactory: () => [

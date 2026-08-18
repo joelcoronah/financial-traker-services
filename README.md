@@ -16,9 +16,10 @@ VES, USD BCV, EUR BCV y USDT paralelo).
 - **VES**: lo que realmente se paga en efectivo/pago móvil.
 - **USD BCV** / **EUR BCV**: tasas oficiales, vienen de
   `https://bcv-api.netlify.app/api/rates`.
-- **USDT**: tasa paralela/cripto, no la da el BCV. Se setea a mano por ahora
-  vía `POST /rates/usdt` (ver nota en `rates.service.ts` sobre cómo
-  automatizarla en el futuro sin romper el contrato de `GET /rates/today`).
+- **USDT**: tasa paralela/cripto, no la da el BCV. Se obtiene automáticamente
+  como el promedio de los primeros `USDT_SAMPLE_SIZE` anuncios **no
+  patrocinados** del P2P de Binance para USDT/VES (ver sección dedicada más
+  abajo). `POST /rates/usdt` sigue disponible como override manual.
 
 **Cada transacción congela un snapshot de las tasas vigentes al crearla**
 (`rateSnapshot`, guardado como JSON) y el monto ya convertido a VES
@@ -56,6 +57,10 @@ Ver `.env.example`. Las más relevantes:
 - `CORS_ORIGIN` — origen(es) permitido(s), separados por coma (default `http://localhost:5173`)
 - `BCV_API_URL` — URL de la API de tasas oficiales
 - `RATES_CACHE_MINUTES` — cuánto se cachea la respuesta del BCV antes de refrescar (default `60`)
+- `BINANCE_P2P_URL` — endpoint de anuncios P2P usado para la tasa USDT
+- `USDT_CACHE_MINUTES` — cuánto se cachea la tasa USDT antes de refrescarla (default `30`, más corto que el BCV porque cambia más seguido)
+- `USDT_SAMPLE_SIZE` — cuántos anuncios no patrocinados se promedian (default `10`)
+- `USDT_FETCH_ROWS` — cuántos anuncios se piden a Binance antes de filtrar patrocinados (default `20`)
 - `API_KEY` — opcional, ver sección de auth abajo
 
 ## Endpoints
@@ -63,10 +68,33 @@ Ver `.env.example`. Las más relevantes:
 ### Tasas — `RatesModule`
 
 - `GET /rates/today` → `{ usdBcv, eurBcv, usdt, date, updatedAt }`
-  Cachea la respuesta del BCV en memoria (y la persiste en `RateSnapshot`
-  como histórico) durante `RATES_CACHE_MINUTES`.
-- `POST /rates/usdt` — body `{ rate: number }`. Guarda el último valor
-  conocido de la tasa paralela con su timestamp.
+  Cachea la respuesta del BCV (`RATES_CACHE_MINUTES`) y la tasa USDT
+  (`USDT_CACHE_MINUTES`) en memoria, y persiste cada refresh en
+  `RateSnapshot` como histórico. Un cron (`@Cron(EVERY_30_MINUTES)` en
+  `rates.service.ts`) refresca ambas en background, así el cache casi
+  siempre está tibio cuando llega una request.
+- `POST /rates/usdt` — body `{ rate: number }`. Override **manual** de la
+  tasa paralela (por ejemplo si Binance no es alcanzable, o querés forzar
+  un valor puntual). Dura hasta el próximo refresh automático.
+
+#### Fuente automática de la tasa USDT (P2P de Binance)
+
+`fetchAndCacheUsdtRate()` en `rates.service.ts`:
+
+1. Pide `POST /bapi/c2c/v2/friendly/c2c/adv/search` con
+   `{ asset: "USDT", fiat: "VES", tradeType: "BUY" }` — al pedir "BUY"
+   (nosotros comprando USDT), Binance devuelve los anuncios de gente
+   **vendiendo** USDT, ordenados de menor a mayor precio. Ese precio es lo
+   que pagaríamos en VES por 1 USDT.
+2. Descarta los anuncios con `privilegeType` presente (patrocinados/fijados
+   arriba del listado, pueden tener precio fuera de línea).
+3. Toma los primeros `USDT_SAMPLE_SIZE` anuncios orgánicos restantes y
+   promedia su `price`.
+4. Si el fetch falla (red, Binance bloqueado en la región, etc.), se
+   mantiene el último valor cacheado (manual o automático) y se loguea un
+   warning — nunca tumba la request. Si nunca hubo ningún valor, `usdt`
+   sigue devolviendo `null` hasta que se refresque con éxito o se use
+   `POST /rates/usdt`.
 
 ### Transacciones — `TransactionsModule`
 
