@@ -110,3 +110,17 @@ model Category {
   @@unique([name, type])
   @@index([type])
 }
+
+// Objetivo de distribución del gasto para un mes ("yyyy-MM"), guardado
+// una sola vez por mes. El gasto real por grupo no se calcula ni se
+// guarda acá: el frontend lo deriva cruzando GET /transactions (por mes)
+// con el budgetGroup de cada Category. Este modelo solo persiste la meta.
+model BudgetPlan {
+  id         String   @id @default(uuid())
+  month      String   @unique // "yyyy-MM", ej. "2026-08"
+  needsPct   Int
+  wantsPct   Int
+  savingsPct Int
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
