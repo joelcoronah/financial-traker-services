@@ -1,6 +1,11 @@
 # syntax=docker/dockerfile:1
 
-# ---- build: instala TODAS las deps (hacen falta las de dev para compilar) y compila TS ----
+# ---- build: única instalación completa (con dev deps) + compila + poda ----
+# OJO: no dividir esto en dos `npm install` separados (uno por etapa). Como
+# las etapas de Docker corren en paralelo cuando no dependen entre sí,
+# tener un segundo `npm install` en la etapa "runtime" duplica en simultáneo
+# la descarga/instalación de deps + generación del engine de Prisma +
+# binarios de sharp, y puede tumbar droplets chicos por falta de RAM.
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -8,18 +13,18 @@ COPY prisma ./prisma
 RUN npm install
 COPY . .
 RUN npm run build
+# Poda devDependencies del MISMO node_modules ya instalado (operación local,
+# sin red) en vez de reinstalar desde cero — mucho más liviano.
+RUN npm prune --omit=dev
 
-# ---- runtime: imagen final, solo deps de producción ----
+# ---- runtime: imagen final, solo copia lo ya construido/podado ----
 FROM node:22-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
-COPY package.json package-lock.json ./
-COPY prisma ./prisma
-# postinstall (prisma generate) corre acá también, con el binaryTarget musl
-# ya declarado en schema.prisma — necesario para que el query engine ande
-# en esta imagen alpine.
-RUN npm install --omit=dev
+COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+COPY --from=build /app/prisma ./prisma
+COPY package.json ./
 
 EXPOSE 3000
 
