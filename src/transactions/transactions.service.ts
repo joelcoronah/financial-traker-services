@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, Transaction } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RatesService } from '../rates/rates.service';
 import { toVES } from '../rates/rate-conversion.util';
@@ -7,11 +7,19 @@ import { RateSnapshotData } from '../rates/interfaces/rates.interface';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
 import { UpdateTransactionDto } from './dto/update-transaction.dto';
 import { QueryTransactionsDto } from './dto/query-transactions.dto';
+import { compressReceiptImage } from './image-compression.util';
+
+// El comprobante (base64) nunca sale en las respuestas normales, solo su
+// mime (para saber si existe) — el peso completo se sirve aparte por
+// GET /transactions/:id/receipt.
+const TRANSACTION_OMIT = { receiptImage: true } satisfies Prisma.TransactionOmit;
+type TransactionRow = Prisma.TransactionGetPayload<{ omit: typeof TRANSACTION_OMIT }>;
 
 // Forma "de salida" de una transacción: rateSnapshot se deserializa de
-// vuelta a objeto en lugar de quedar como el string JSON crudo de la DB.
-export type TransactionResponse = Omit<Transaction, 'rateSnapshot'> & {
+// vuelta a objeto, y receiptImageMime se traduce a una URL servible.
+export type TransactionResponse = Omit<TransactionRow, 'rateSnapshot' | 'receiptImageMime'> & {
   rateSnapshot: RateSnapshotData;
+  receiptImageUrl: string | null;
 };
 
 @Injectable()
@@ -21,11 +29,16 @@ export class TransactionsService {
     private readonly ratesService: RatesService,
   ) {}
 
-  async create(dto: CreateTransactionDto, receiptImageUrl?: string): Promise<TransactionResponse> {
+  async create(dto: CreateTransactionDto, file?: Express.Multer.File): Promise<TransactionResponse> {
     // Tasa vigente AHORA, congelada en el momento de creación. A partir de
     // aquí nunca se vuelve a consultar para esta transacción.
     const rateSnapshot = await this.ratesService.getSnapshotForTransaction();
     const amountVES = toVES(dto.amountOriginal, dto.currencyOriginal, rateSnapshot);
+
+    // Comprime el comprobante a webp y lo guarda como base64 en la fila
+    // (sin tocar disco). Con el volumen esperado (<=50/mes) esto es
+    // más simple que mantener un volumen persistente para /uploads.
+    const receipt = file ? await compressReceiptImage(file.buffer) : undefined;
 
     const created = await this.prisma.transaction.create({
       data: {
@@ -38,8 +51,10 @@ export class TransactionsService {
         category: dto.category,
         description: dto.description,
         paymentMethod: dto.paymentMethod,
-        receiptImageUrl,
+        receiptImage: receipt?.base64,
+        receiptImageMime: receipt?.mime,
       },
+      omit: TRANSACTION_OMIT,
     });
 
     return this.toResponse(created);
@@ -68,6 +83,7 @@ export class TransactionsService {
         orderBy: { date: 'desc' },
         skip: (page - 1) * limit,
         take: limit,
+        omit: TRANSACTION_OMIT,
       }),
       this.prisma.transaction.count({ where }),
     ]);
@@ -84,15 +100,30 @@ export class TransactionsService {
   }
 
   async findOne(id: string): Promise<TransactionResponse> {
-    const found = await this.prisma.transaction.findUnique({ where: { id } });
+    const found = await this.prisma.transaction.findUnique({ where: { id }, omit: TRANSACTION_OMIT });
     if (!found) {
       throw new NotFoundException(`Transacción ${id} no encontrada`);
     }
     return this.toResponse(found);
   }
 
+  // Devuelve el comprobante original (bytes + mime) para servirlo por
+  // GET /transactions/:id/receipt. Es la única consulta que sí trae
+  // receiptImage — deliberadamente separada del resto para no cargar el
+  // base64 completo en listados/detalle.
+  async getReceipt(id: string): Promise<{ buffer: Buffer; mime: string }> {
+    const found = await this.prisma.transaction.findUnique({
+      where: { id },
+      select: { receiptImage: true, receiptImageMime: true },
+    });
+    if (!found?.receiptImage || !found.receiptImageMime) {
+      throw new NotFoundException(`Comprobante no encontrado para la transacción ${id}`);
+    }
+    return { buffer: Buffer.from(found.receiptImage, 'base64'), mime: found.receiptImageMime };
+  }
+
   async update(id: string, dto: UpdateTransactionDto): Promise<TransactionResponse> {
-    const existing = await this.prisma.transaction.findUnique({ where: { id } });
+    const existing = await this.prisma.transaction.findUnique({ where: { id }, omit: TRANSACTION_OMIT });
     if (!existing) {
       throw new NotFoundException(`Transacción ${id} no encontrada`);
     }
@@ -119,23 +150,26 @@ export class TransactionsService {
         paymentMethod: dto.paymentMethod,
         amountVES,
       },
+      omit: TRANSACTION_OMIT,
     });
 
     return this.toResponse(updated);
   }
 
   async remove(id: string): Promise<void> {
-    const existing = await this.prisma.transaction.findUnique({ where: { id } });
+    const existing = await this.prisma.transaction.findUnique({ where: { id }, select: { id: true } });
     if (!existing) {
       throw new NotFoundException(`Transacción ${id} no encontrada`);
     }
     await this.prisma.transaction.delete({ where: { id } });
   }
 
-  private toResponse(t: Transaction): TransactionResponse {
+  private toResponse(t: TransactionRow): TransactionResponse {
+    const { receiptImageMime, ...rest } = t;
     return {
-      ...t,
+      ...rest,
       rateSnapshot: JSON.parse(t.rateSnapshot) as RateSnapshotData,
+      receiptImageUrl: receiptImageMime ? `/transactions/${t.id}/receipt` : null,
     };
   }
 }

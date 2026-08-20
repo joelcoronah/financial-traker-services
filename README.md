@@ -1,14 +1,17 @@
 # Finanzas Personales — Backend
 
-API en NestJS + TypeScript + Prisma + SQLite para una app personal de
+API en NestJS + TypeScript + Prisma + PostgreSQL para una app personal de
 finanzas orientada al contexto venezolano (múltiples monedas de referencia:
 VES, USD BCV, EUR BCV y USDT paralelo).
 
 ## Stack
 
 - **NestJS 11** + TypeScript
-- **Prisma 6** + **SQLite** (archivo local `dev.db`, sin servidor de DB)
-- **Multer** para subir comprobantes/facturas a disco (`/uploads`)
+- **Prisma 6** + **PostgreSQL**
+- **Multer + sharp** para recibir y comprimir comprobantes/facturas — se
+  guardan como base64 directamente en la fila de la transacción (sin disco,
+  sin volumen persistente). Pensado para bajo volumen (≤50 registros/mes);
+  si el volumen crece conviene volver a un storage externo (S3/Spaces).
 - `class-validator` / `class-transformer` para DTOs
 
 ## El problema de las monedas (resumen)
@@ -30,10 +33,16 @@ valor de todo lo acumulado.
 
 ## Setup
 
+Necesitás un Postgres corriendo (local con Docker o uno remoto):
+
+```bash
+docker run -d --name finanzas-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=finanzas -p 5432:5432 postgres:16-alpine
+```
+
 ```bash
 npm install
-cp .env.example .env      # ajusta valores si hace falta
-npx prisma migrate dev    # crea dev.db y aplica el schema (ya aplicado una vez en este repo)
+cp .env.example .env      # ajusta DATABASE_URL y demás valores si hace falta
+npx prisma migrate dev    # aplica el schema (ya aplicado una vez en este repo)
 npm run start:dev         # levanta con watch en http://localhost:3000
 ```
 
@@ -52,8 +61,7 @@ Scripts relevantes (`package.json`):
 Ver `.env.example`. Las más relevantes:
 
 - `PORT` — puerto de la API (default `3000`)
-- `DATABASE_URL` — ruta del archivo SQLite (default `file:./dev.db`)
-- `UPLOADS_DIR` — carpeta donde se guardan los comprobantes (default `uploads`)
+- `DATABASE_URL` — cadena de conexión a Postgres
 - `CORS_ORIGIN` — origen(es) permitido(s), separados por coma (default `http://localhost:5173`)
 - `BCV_API_URL` — URL de la API de tasas oficiales
 - `RATES_CACHE_MINUTES` — cuánto se cachea la respuesta del BCV antes de refrescar (default `60`)
@@ -115,9 +123,14 @@ Ver `.env.example`. Las más relevantes:
   ninguna tasa USDT, responde `502` pidiendo usar `POST /rates/usdt` primero.
 
 - `POST /transactions/upload` — `multipart/form-data` con un campo de
-  archivo `file` (jpg/png/webp, máx 8MB) + los mismos campos de arriba como
-  texto. Guarda la imagen en `UPLOADS_DIR` con nombre UUID y crea la
-  transacción con `receiptImageUrl` apuntando a `/uploads/<archivo>`.
+  archivo `file` (jpg/png/webp, máx 8MB de original) + los mismos campos de
+  arriba como texto. La imagen se recomprime a webp (`sharp`, ancho máx.
+  1280px, calidad 70) y se guarda como base64 en la fila de la transacción
+  — no toca disco. La respuesta trae `receiptImageUrl` apuntando a
+  `GET /transactions/:id/receipt`.
+- `GET /transactions/:id/receipt` — sirve el comprobante (bytes + el
+  `Content-Type` real, ej. `image/webp`). `404` si la transacción no tiene
+  comprobante.
 
 - `GET /transactions?from=&to=&type=&category=&currencyOriginal=&page=&limit=`
   Paginado simple, ordenado por fecha descendente.
@@ -134,11 +147,19 @@ Ver `.env.example`. Las más relevantes:
   vistas (VES, USD, EUR, USDT), convertidos con la **tasa actual** a partir
   de `amountVES` ya guardado.
 
-## Archivos subidos
+## Comprobantes (imágenes)
 
-Se sirven como estáticos en `/uploads/<nombre>` (configurado en
-`app.module.ts` vía `ServeStaticModule`). La carpeta se crea automáticamente
-si no existe.
+No se guardan en disco. `POST /transactions/upload` comprime la imagen a
+webp (`src/transactions/image-compression.util.ts`) y la guarda como base64
+en las columnas `receiptImage`/`receiptImageMime` de `Transaction`. Se
+sirven vía `GET /transactions/:id/receipt`, que decodifica el base64 y
+responde el binario con el `Content-Type` correcto. Los listados y el
+detalle nunca traen el base64 completo (se omite con `Prisma.TransactionOmit`
+en `transactions.service.ts`) para no inflar esas respuestas.
+
+Esto es deliberadamente simple para el volumen esperado (≤50 registros/mes).
+Si el volumen crece, conviene mover el storage a algo externo (DO Spaces/S3)
+en vez de la DB.
 
 ## Auth (opcional, deshabilitada por defecto)
 
@@ -151,6 +172,50 @@ header `x-api-key`, pensado para cuando la app deje de correr solo en
    proteger (o regístralo global en `main.ts`).
 
 Si `API_KEY` no está definida, el guard no bloquea nada.
+
+## Deploy (Dokploy, en el droplet de DigitalOcean)
+
+Dokploy es 100% UI — no hay un archivo de config en este repo (a diferencia
+de Kamal). Solo necesita el [`Dockerfile`](Dockerfile), que ya trae todo:
+build multi-stage, el binaryTarget de Prisma para correr en Alpine/musl, y
+`prisma migrate deploy` corriendo automáticamente antes de levantar el
+server (si una migración falla, el contenedor no arranca).
+
+**Antes del primer deploy:**
+
+1. **Liberar el droplet de Coolify** — Dokploy también corre su propio
+   Traefik en los puertos 80/443, así que van a chocar. Si el droplet va a
+   ser solo para Dokploy, desinstalá Coolify; si necesitás mantenerlo para
+   otra cosa, al menos parale el proxy (`docker stop coolify-proxy`).
+2. Instalar Dokploy en el droplet (un curl/script desde su dashboard, según
+   su doc oficial).
+
+**Deploy, desde el dashboard de Dokploy:**
+
+1. Creá un **Project** (ej. `finanzas`) para agrupar la app y su DB — así
+   queda separado de tus otros proyectos en el mismo droplet.
+2. Dentro del proyecto, agregá un recurso **Database → PostgreSQL**.
+   Dokploy le arma el volumen persistente solo; no hace falta configurar
+   nada de storage a mano. Copiá el connection string interno que te da
+   (host = nombre del servicio dentro de la red de Docker que arma Dokploy
+   para el proyecto, típicamente algo como `finanzas-postgres`).
+3. Agregá un recurso **Application**, conectá este repo (Git provider) y
+   elegí **Build Type: Dockerfile** (usa el `Dockerfile` de la raíz, no
+   hace falta tocar nada).
+4. En **Environment**, cargá las variables de [`.env.example`](.env.example):
+   - `DATABASE_URL` → el connection string interno del paso 2
+   - `CORS_ORIGIN` → dominio real de tu frontend
+   - el resto (`BCV_API_URL`, `RATES_CACHE_MINUTES`, `BINANCE_P2P_URL`,
+     `USDT_CACHE_MINUTES`, `USDT_SAMPLE_SIZE`, `USDT_FETCH_ROWS`, `API_KEY`)
+     tal como están en el ejemplo.
+5. En **Domains/Ports**, exponé el puerto `3000` del contenedor con el
+   dominio o subdominio que quieras para esta API (Dokploy gestiona el SSL
+   solo si tenés un dominio apuntando).
+6. **Deploy**. Mirá los logs del build/deploy ahí mismo: deberías ver la
+   migración aplicándose y después `🚀 API corriendo en http://localhost:3000`.
+
+Para conectarte a esa Postgres desde tu máquina, Dokploy no la expone a
+internet por defecto — usá un túnel SSH al droplet (`ssh -L 5433:localhost:<puerto-interno> root@<DROPLET_IP> -N`) o el shell que Dokploy ofrece contra el contenedor de la DB desde su propio dashboard.
 
 ## Estructura
 
@@ -165,18 +230,18 @@ src/
 prisma/
   schema.prisma     # Transaction, RateSnapshot
   migrations/
-uploads/            # comprobantes subidos (gitignored, salvo .gitkeep)
+Dockerfile          # imagen que construye/despliega Dokploy
 ```
 
 ## Notas de diseño / decisiones tomadas
 
 - **Prisma 6, no 7**: Prisma 7 requiere mover la conexión a
   `prisma.config.ts` y pasar un *driver adapter* al `PrismaClient`
-  (arquitectura nueva), lo cual añade complejidad innecesaria para una app
-  personal con SQLite. Se fijó `prisma`/`@prisma/client` en `6.19.3`
-  (`--save-exact`) para que el schema clásico (`datasource { url = ... }`)
-  siga funcionando. Se puede migrar a 7 más adelante siguiendo
-  https://pris.ly/d/prisma7-client-config si hace falta.
+  (arquitectura nueva), lo cual añade complejidad innecesaria para esta app.
+  Se fijó `prisma`/`@prisma/client` en `6.19.3` (`--save-exact`) para que el
+  schema clásico (`datasource { url = ... }`) siga funcionando. Se puede
+  migrar a 7 más adelante siguiendo https://pris.ly/d/prisma7-client-config
+  si hace falta.
 - **`byCategory` en el resumen** sale como **neto** por categoría (ingresos
   suman, gastos restan). Si una misma categoría se usa tanto para ingresos
   como gastos, el número refleja el efecto neto en el periodo.

@@ -7,6 +7,7 @@ import {
   Patch,
   Post,
   Query,
+  StreamableFile,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -27,21 +28,28 @@ export class TransactionsController {
   }
 
   // multipart/form-data: campo de archivo "file" + los mismos campos de
-  // CreateTransactionDto como texto. Guarda la imagen en UPLOADS_DIR con
-  // nombre único y crea la transacción con receiptImageUrl apuntando a ella.
+  // CreateTransactionDto como texto. La imagen se comprime (webp) y se
+  // guarda como base64 en la fila de la transacción (no toca disco).
   @Post('upload')
   @UseInterceptors(FileInterceptor('file', receiptUploadOptions))
   createWithReceipt(
     @UploadedFile() file: Express.Multer.File | undefined,
     @Body() dto: CreateTransactionDto,
   ) {
-    const receiptImageUrl = file ? `/uploads/${file.filename}` : undefined;
-    return this.transactionsService.create(dto, receiptImageUrl);
+    return this.transactionsService.create(dto, file);
   }
 
   @Get()
   findAll(@Query() query: QueryTransactionsDto) {
     return this.transactionsService.findAll(query);
+  }
+
+  // Sirve el comprobante embebido en la DB. Declarada antes de ':id' por
+  // claridad, aunque no colisionan (':id' solo matchea un segmento).
+  @Get(':id/receipt')
+  async getReceipt(@Param('id') id: string): Promise<StreamableFile> {
+    const { buffer, mime } = await this.transactionsService.getReceipt(id);
+    return new StreamableFile(buffer, { type: mime });
   }
 
   @Get(':id')

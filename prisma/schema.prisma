@@ -1,12 +1,16 @@
 // Prisma schema — app personal de finanzas (Venezuela)
-// DB: SQLite (uso local, sin necesidad de levantar Postgres)
+// DB: PostgreSQL
 
 generator client {
   provider = "prisma-client-js"
+  // "native" para dev local (Windows/Mac/glibc-linux) + el target musl para
+  // la imagen de producción (node:22-alpine, que usa musl en vez de glibc).
+  // Sin esto el query engine no corre dentro del contenedor Docker.
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -46,7 +50,12 @@ model Transaction {
   description String
   paymentMethod String?
 
-  receiptImageUrl String?
+  // Comprobante embebido en la fila: no se guarda en disco (bajo volumen
+  // esperado, <=50 registros/mes). La imagen se comprime a webp (ver
+  // image-compression.util.ts) y se guarda como base64 en receiptImage;
+  // receiptImageMime indica el content-type a devolver en GET /transactions/:id/receipt.
+  receiptImage     String? @db.Text
+  receiptImageMime String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
