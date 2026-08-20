@@ -28,7 +28,9 @@ COPY package.json ./
 
 EXPOSE 3000
 
-# Aplica migraciones pendientes y recién ahí levanta el server. Si
-# `migrate deploy` falla, el contenedor no arranca (falla rápido y visible
-# en los logs de Dokploy en vez de servir con un schema desalineado).
-CMD ["sh", "-c", "npx prisma migrate deploy && node dist/main.js"]
+# Aplica migraciones pendientes, siembra las categorías por defecto
+# (idempotente vía upsert — seguro correrlo en cada deploy) y recién ahí
+# levanta el server. Si algún paso falla, el contenedor no arranca (falla
+# rápido y visible en los logs de Dokploy en vez de servir con un schema
+# desalineado o sin categorías).
+CMD ["sh", "-c", "npx prisma migrate deploy && npx prisma db seed && node dist/main.js"]

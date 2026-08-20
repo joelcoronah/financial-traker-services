@@ -6,6 +6,7 @@ import { PrismaModule } from './prisma/prisma.module';
 import { RatesModule } from './rates/rates.module';
 import { TransactionsModule } from './transactions/transactions.module';
 import { SummaryModule } from './summary/summary.module';
+import { CategoriesModule } from './categories/categories.module';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { SummaryModule } from './summary/summary.module';
     RatesModule,
     TransactionsModule,
     SummaryModule,
+    CategoriesModule,
   ],
 })
 export class AppModule {}

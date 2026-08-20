@@ -36,13 +36,14 @@ valor de todo lo acumulado.
 Necesitás un Postgres corriendo (local con Docker o uno remoto):
 
 ```bash
-docker run -d --name finanzas-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=finanzas -p 5432:5432 postgres:16-alpine
+docker compose up -d      # levanta Postgres en localhost:5432 (ver docker-compose.yml)
 ```
 
 ```bash
 npm install
 cp .env.example .env      # ajusta DATABASE_URL y demás valores si hace falta
 npx prisma migrate dev    # aplica el schema (ya aplicado una vez en este repo)
+npx prisma db seed        # siembra las categorías por defecto (idempotente)
 npm run start:dev         # levanta con watch en http://localhost:3000
 ```
 
@@ -178,8 +179,12 @@ Si `API_KEY` no está definida, el guard no bloquea nada.
 Dokploy es 100% UI — no hay un archivo de config en este repo (a diferencia
 de Kamal). Solo necesita el [`Dockerfile`](Dockerfile), que ya trae todo:
 build multi-stage, el binaryTarget de Prisma para correr en Alpine/musl, y
-`prisma migrate deploy` corriendo automáticamente antes de levantar el
-server (si una migración falla, el contenedor no arranca).
+en cada arranque del contenedor corre automáticamente, en orden,
+`prisma migrate deploy` (aplica migraciones pendientes) → `prisma db seed`
+(siembra/actualiza las categorías por defecto — es idempotente vía upsert,
+así que repetirlo en cada deploy no duplica nada ni pisa ediciones tuyas) →
+recién ahí `node dist/main.js`. Si cualquiera de los dos primeros pasos
+falla, el contenedor no arranca.
 
 **Antes del primer deploy:**
 
@@ -228,9 +233,11 @@ src/
   summary/          # SummaryModule
   common/guards/    # ApiKeyGuard opcional
 prisma/
-  schema.prisma     # Transaction, RateSnapshot
+  schema.prisma     # Transaction, RateSnapshot, Category
   migrations/
+  seed.js           # categorías por defecto (npx prisma db seed, idempotente)
 Dockerfile          # imagen que construye/despliega Dokploy
+docker-compose.yml  # Postgres local para desarrollo (docker compose up -d)
 ```
 
 ## Notas de diseño / decisiones tomadas

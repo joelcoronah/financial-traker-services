@@ -1,0 +1,22 @@
+# Solo para desarrollo local: levanta el Postgres que la API espera en
+# DATABASE_URL (ver .env.example). Reemplaza el `docker run` manual que
+# antes estaba documentado en el README — mismos valores, pero persistente
+# entre `docker compose down`/`up` gracias al volumen nombrado.
+#
+# Uso: docker compose up -d   (y docker compose down para pararlo)
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: finanzas-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: finanzas
+    ports:
+      - '5432:5432'
+    volumes:
+      - finanzas-pg-data:/var/lib/postgresql/data
+
+volumes:
+  finanzas-pg-data:

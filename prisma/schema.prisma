@@ -26,6 +26,12 @@ enum CurrencyCode {
   USDT
 }
 
+enum BudgetGroup {
+  needs
+  wants
+  savings
+}
+
 // Transacción individual (ingreso o gasto).
 // El snapshot de tasas (rateSnapshot) y el monto ya convertido (amountVES)
 // se guardan tal cual estaban al momento de crear el registro, para que el
@@ -82,4 +88,25 @@ model RateSnapshot {
   fetchedAt DateTime @default(now())
 
   @@index([fetchedAt])
+}
+
+// Categoría gestionable por el usuario vía CRUD (/categories). No es
+// una FK de Transaction.category a propósito: Transaction.category
+// sigue siendo un string libre para que borrar/renombrar una categoría
+// nunca distorsione transacciones ya registradas (mismo principio que
+// rateSnapshot: el histórico queda congelado). Category es solo la
+// fuente de verdad para qué opciones ofrecer al crear una transacción
+// nueva, y para agrupar por plan 50/30/20 más adelante.
+model Category {
+  id          String           @id @default(uuid())
+  name        String
+  type        TransactionType
+  budgetGroup BudgetGroup?
+  color       String?
+  isActive    Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@unique([name, type])
+  @@index([type])
 }
