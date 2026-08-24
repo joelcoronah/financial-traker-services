@@ -1,27 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { RatesService } from '../rates/rates.service';
-import { fromVESToAllViews } from '../rates/rate-conversion.util';
+import {
+  addAmounts as add,
+  emptyAmount,
+  historicalViews,
+  subtractAmounts as subtract,
+  type MultiCurrencyAmount,
+} from '../rates/multi-currency.util';
 import { QuerySummaryDto } from './dto/query-summary.dto';
 
-export interface MultiCurrencyAmount {
-  VES: number;
-  USD: number;
-  EUR: number;
-  USDT: number;
-}
-
-function emptyAmount(): MultiCurrencyAmount {
-  return { VES: 0, USD: 0, EUR: 0, USDT: 0 };
-}
-
-function add(a: MultiCurrencyAmount, b: MultiCurrencyAmount): MultiCurrencyAmount {
-  return { VES: a.VES + b.VES, USD: a.USD + b.USD, EUR: a.EUR + b.EUR, USDT: a.USDT + b.USDT };
-}
-
-function subtract(a: MultiCurrencyAmount, b: MultiCurrencyAmount): MultiCurrencyAmount {
-  return { VES: a.VES - b.VES, USD: a.USD - b.USD, EUR: a.EUR - b.EUR, USDT: a.USDT - b.USDT };
-}
+export type { MultiCurrencyAmount };
 
 @Injectable()
 export class SummaryService {
@@ -33,10 +22,6 @@ export class SummaryService {
   async getSummary(query: QuerySummaryDto) {
     const { from, to } = this.resolvePeriod(query);
 
-    // Tasas ACTUALES (no las históricas de cada transacción): el resumen es
-    // una "foto de hoy" del valor de todo lo guardado en amountVES.
-    const currentRates = await this.ratesService.getSnapshotForTransaction();
-
     const transactions = await this.prisma.transaction.findMany({
       where: { date: { gte: from, lte: to } },
       orderBy: { date: 'asc' },
@@ -47,7 +32,12 @@ export class SummaryService {
     const byCategoryMap = new Map<string, MultiCurrencyAmount>();
 
     for (const tx of transactions) {
-      const views = fromVESToAllViews(tx.amountVES, currentRates);
+      // Tasa histórica de ESA transacción (congelada en rateSnapshot al
+      // crearla), no la de hoy: así "$X gastado este mes" refleja lo que
+      // realmente costó cada compra en dólares/USDT cuando pasó, en vez de
+      // revalorizar todo el acumulado de bolívares a la tasa de hoy (que en
+      // un país con devaluación rápida puede diferir bastante).
+      const views = historicalViews(tx.amountVES, tx.rateSnapshot);
 
       if (tx.type === 'income') {
         income = add(income, views);
@@ -69,11 +59,17 @@ export class SummaryService {
       .map(([category, amounts]) => ({ category, ...amounts }))
       .sort((a, b) => b.VES - a.VES);
 
+    // Tasas de HOY, solo de referencia — ya no son las que se usaron para
+    // convertir totals/byCategory (cada transacción usó la suya propia,
+    // congelada). Útil para mostrar "así está la tasa ahora mismo" junto al
+    // resumen, sin que el consumidor confunda esto con "la tasa del cálculo".
+    const currentRates = await this.ratesService.getSnapshotForTransaction();
+
     return {
       period: { from: from.toISOString(), to: to.toISOString() },
       totals: { income, expense, balance },
       byCategory,
-      ratesUsed: {
+      currentRates: {
         usdBcv: currentRates.usdBcv,
         eurBcv: currentRates.eurBcv,
         usdt: currentRates.usdt,
