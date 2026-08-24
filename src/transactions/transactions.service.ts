@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, TransactionType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RatesService } from '../rates/rates.service';
 import { toVES } from '../rates/rate-conversion.util';
@@ -17,6 +17,12 @@ type TransactionRow = Prisma.TransactionGetPayload<{ omit: typeof TRANSACTION_OM
 
 // Forma "de salida" de una transacción: rateSnapshot se deserializa de
 // vuelta a objeto, y receiptImageMime se traduce a una URL servible.
+// categoryId (columna real, no una FK) viene tal cual está en la fila: se
+// resuelve UNA vez en create/update contra la Category vigente en ese
+// momento y queda congelado, igual que rateSnapshot — así sobrevive a que
+// la categoría se renombre después. Si la categoría fue borrada, o el texto
+// nunca matcheó ninguna Category, categoryId es null y el frontend debe
+// seguir mostrando el texto de `category`.
 export type TransactionResponse = Omit<TransactionRow, 'rateSnapshot' | 'receiptImageMime'> & {
   rateSnapshot: RateSnapshotData;
   receiptImageUrl: string | null;
@@ -40,6 +46,8 @@ export class TransactionsService {
     // más simple que mantener un volumen persistente para /uploads.
     const receipt = file ? await compressReceiptImage(file.buffer) : undefined;
 
+    const categoryId = await this.resolveCategoryId(dto.category, dto.type);
+
     const created = await this.prisma.transaction.create({
       data: {
         type: dto.type,
@@ -49,6 +57,7 @@ export class TransactionsService {
         rateSnapshot: JSON.stringify(rateSnapshot),
         amountVES,
         category: dto.category,
+        categoryId,
         description: dto.description,
         paymentMethod: dto.paymentMethod,
         receiptImage: receipt?.base64,
@@ -138,6 +147,14 @@ export class TransactionsService {
     const nextCurrency = dto.currencyOriginal ?? existing.currencyOriginal;
     const amountVES = toVES(nextAmountOriginal, nextCurrency, rateSnapshot);
 
+    // categoryId solo se recalcula si category o type cambiaron: si nada de
+    // eso se tocó, el valor congelado que ya tiene la fila sigue siendo
+    // correcto y no vale la pena una consulta extra.
+    const categoryId =
+      dto.category !== undefined || dto.type !== undefined
+        ? await this.resolveCategoryId(dto.category ?? existing.category, dto.type ?? existing.type)
+        : undefined;
+
     const updated = await this.prisma.transaction.update({
       where: { id },
       data: {
@@ -146,6 +163,7 @@ export class TransactionsService {
         amountOriginal: dto.amountOriginal,
         currencyOriginal: dto.currencyOriginal,
         category: dto.category,
+        categoryId,
         description: dto.description,
         paymentMethod: dto.paymentMethod,
         amountVES,
@@ -162,6 +180,17 @@ export class TransactionsService {
       throw new NotFoundException(`Transacción ${id} no encontrada`);
     }
     await this.prisma.transaction.delete({ where: { id } });
+  }
+
+  // Best-effort: matchea contra la Category vigente HOY por (name, type) —
+  // el mismo par que su @@unique — y devuelve su id, o null si no hay
+  // ninguna (categoría borrada, o el texto nunca correspondió a una
+  // Category real, ej. viene de DEFAULT_CATEGORIES del frontend). Se llama
+  // solo en create/update; el resultado queda congelado en la fila.
+  private resolveCategoryId(category: string, type: TransactionType): Promise<string | null> {
+    return this.prisma.category
+      .findUnique({ where: { name_type: { name: category, type } }, select: { id: true } })
+      .then((c) => c?.id ?? null);
   }
 
   private toResponse(t: TransactionRow): TransactionResponse {

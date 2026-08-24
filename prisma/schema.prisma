@@ -53,6 +53,15 @@ model Transaction {
   amountVES Float
 
   category    String
+  // Id de Category vigente al momento de crear/editar esta transacción,
+  // congelado igual que rateSnapshot: así el vínculo sobrevive a que la
+  // categoría se renombre después (category, el texto, ya no serviría de
+  // llave). Sin FK a propósito (mismo motivo que category es texto libre):
+  // si la categoría se borra más adelante, esta transacción no debe
+  // fallar ni perder su categoryId — simplemente deja de resolver a una
+  // Category viva y las agrupaciones (ej. plan 50/30/20) la tratan como
+  // sin categoría.
+  categoryId  String?
   description String
   paymentMethod String?
 
@@ -69,6 +78,7 @@ model Transaction {
   @@index([date])
   @@index([type])
   @@index([category])
+  @@index([categoryId])
   @@index([currencyOriginal])
 }
 
