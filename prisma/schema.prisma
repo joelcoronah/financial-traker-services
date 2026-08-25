@@ -2,7 +2,7 @@
 // DB: PostgreSQL
 
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
   // "native" para dev local (Windows/Mac/glibc-linux) + el target musl para
   // la imagen de producción (node:22-alpine, que usa musl en vez de glibc).
   // Sin esto el query engine no corre dentro del contenedor Docker.
@@ -37,9 +37,9 @@ enum BudgetGroup {
 // se guardan tal cual estaban al momento de crear el registro, para que el
 // histórico no se distorsione cuando las tasas cambien más adelante.
 model Transaction {
-  id       String           @id @default(uuid())
-  type     TransactionType
-  date     DateTime // fecha "real" de la transacción (puede diferir de createdAt)
+  id   String          @id @default(uuid())
+  type TransactionType
+  date DateTime // fecha "real" de la transacción (puede diferir de createdAt)
 
   amountOriginal   Float
   currencyOriginal CurrencyCode
@@ -52,7 +52,7 @@ model Transaction {
   // en cada lectura) para que quede fijo en el tiempo.
   amountVES Float
 
-  category    String
+  category   String
   // Id de Category vigente al momento de crear/editar esta transacción,
   // congelado igual que rateSnapshot: así el vínculo sobrevive a que la
   // categoría se renombre después (category, el texto, ya no serviría de
@@ -61,8 +61,19 @@ model Transaction {
   // fallar ni perder su categoryId — simplemente deja de resolver a una
   // Category viva y las agrupaciones (ej. plan 50/30/20) la tratan como
   // sin categoría.
-  categoryId  String?
-  description String
+  categoryId String?
+
+  // Vínculo opcional a una Deuda: presente cuando esta transacción es un
+  // pago hacia esa deuda. A diferencia de categoryId (congelado, string
+  // libre por diseño), acá sí usamos una FK real: el "aporte a deudas" del
+  // mes y el saldo pendiente de cada Deuda se DERIVAN sumando las
+  // transacciones vinculadas (ver DebtsService), así que la relación tiene
+  // que seguir siendo válida. onDelete: SetNull para que borrar una Deuda
+  // no borre el historial de pagos, solo los deje sueltos.
+  debtId String?
+  debt   Debt?   @relation(fields: [debtId], references: [id], onDelete: SetNull)
+
+  description   String
   paymentMethod String?
 
   // Comprobante embebido en la fila: no se guarda en disco (bajo volumen
@@ -80,15 +91,16 @@ model Transaction {
   @@index([category])
   @@index([categoryId])
   @@index([currencyOriginal])
+  @@index([debtId])
 }
 
 // Histórico de tasas oficiales BCV (una por consulta/día), usado como cache
 // para no golpear la API externa en cada request y como respaldo histórico.
 model RateSnapshot {
-  id      String   @id @default(uuid())
-  date    String // fecha reportada por la fuente (ej. "Junio - 2026")
-  usdBcv  Float
-  eurBcv  Float
+  id     String @id @default(uuid())
+  date   String // fecha reportada por la fuente (ej. "Junio - 2026")
+  usdBcv Float
+  eurBcv Float
 
   // Tasa paralela/cripto. No proviene del BCV; se setea manualmente por
   // ahora (ver RatesModule). Puede quedar null si aún no se ha seteado.
@@ -108,14 +120,19 @@ model RateSnapshot {
 // fuente de verdad para qué opciones ofrecer al crear una transacción
 // nueva, y para agrupar por plan 50/30/20 más adelante.
 model Category {
-  id          String           @id @default(uuid())
+  id          String          @id @default(uuid())
   name        String
   type        TransactionType
   budgetGroup BudgetGroup?
   color       String?
-  isActive    Boolean          @default(true)
-  createdAt   DateTime         @default(now())
-  updatedAt   DateTime         @updatedAt
+  isActive    Boolean         @default(true)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  // Sobres mensuales asignados a esta categoría (ver CategoryAssignment).
+  // onDelete: Cascade en la otra punta: si se borra la categoría, sus
+  // asignaciones ya no tienen a qué categoría referirse.
+  assignments CategoryAssignment[]
 
   @@unique([name, type])
   @@index([type])
@@ -133,4 +150,61 @@ model BudgetPlan {
   savingsPct Int
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
+}
+
+// Deuda que se quiere pagar (tarjeta, préstamo, etc.). El saldo pendiente
+// NO se guarda ni se muta acá — se deriva en DebtsService restando de
+// totalAmount la suma de amountVES de las Transaction vinculadas
+// (Transaction.debtId), igual de filosofía que BudgetPlan/Category: este
+// modelo es la meta/ficha, el estado real siempre se calcula desde el
+// histórico de transacciones para no arriesgar que un saldo guardado se
+// desincronice si una transacción se edita o se borra.
+model Debt {
+  id   String @id @default(uuid())
+  name String
+
+  // Monto original de la deuda, en VES (misma unidad canónica que
+  // Transaction.amountVES). currencyOriginal es solo para que el frontend
+  // sepa en qué moneda mostrarlo por defecto; la conversión a VES se hace
+  // una vez, al crear/editar la deuda, con la tasa vigente en ese momento
+  // (no se congela snapshot porque totalAmount no es un histórico, es una
+  // meta que el usuario puede corregir).
+  totalAmount      Float
+  currencyOriginal CurrencyCode
+
+  // Pago mínimo mensual sugerido, en VES. Opcional, solo informativo.
+  minPayment Float?
+
+  // false = deuda archivada (ya pagada, o el usuario dejó de trackearla).
+  // No se borra por defecto para no perder el historial de pagos ya
+  // vinculados.
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  payments Transaction[]
+}
+
+// "Sobre" de presupuesto: cuánto se decide asignarle a una categoría de
+// gasto en un mes puntual (estilo YNAB). Coexiste con BudgetPlan: BudgetPlan
+// sigue dando las metas por GRUPO (needs/wants/savings, en %), esto agrega
+// un tope en monto por CATEGORÍA individual dentro de ese grupo (ej.
+// "Entretenimiento: máx $100 este mes"). El gasto real asignado vs. gastado
+// se deriva cruzando esto con Transaction, igual que BudgetPlan.
+model CategoryAssignment {
+  id String @id @default(uuid())
+
+  month      String // "yyyy-MM"
+  categoryId String
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  // Monto asignado ("presupuestado") a esta categoría este mes, en VES.
+  amount Float
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([month, categoryId])
+  @@index([month])
 }

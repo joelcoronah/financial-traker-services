@@ -8,6 +8,7 @@ import {
   subtractAmounts as subtract,
   type MultiCurrencyAmount,
 } from '../rates/multi-currency.util';
+import { BudgetPlansService } from '../budget-plans/budget-plans.service';
 import { QuerySummaryDto } from './dto/query-summary.dto';
 
 export type { MultiCurrencyAmount };
@@ -17,6 +18,7 @@ export class SummaryService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ratesService: RatesService,
+    private readonly budgetPlansService: BudgetPlansService,
   ) {}
 
   async getSummary(query: QuerySummaryDto) {
@@ -65,6 +67,15 @@ export class SummaryService {
     // resumen, sin que el consumidor confunda esto con "la tasa del cálculo".
     const currentRates = await this.ratesService.getSnapshotForTransaction();
 
+    // Deuda / sobres asignados / ahorro acumulado: mismo cálculo que la
+    // página de plan (ver BudgetPlansService.getProgress), para que estas
+    // tarjetas se vean iguales en el dashboard y en /budget-plans. Se pide
+    // por el mes calendario en el que cae `to` — si el summary usa un rango
+    // custom que no es "el mes actual completo", este bloque igual describe
+    // ESE mes calendario (no el rango exacto de from/to).
+    const planningMonth = `${to.getFullYear()}-${String(to.getMonth() + 1).padStart(2, '0')}`;
+    const { debt, assignment, savingsAccumulated } = await this.budgetPlansService.getProgress(planningMonth);
+
     return {
       period: { from: from.toISOString(), to: to.toISOString() },
       totals: { income, expense, balance },
@@ -75,6 +86,9 @@ export class SummaryService {
         usdt: currentRates.usdt,
         date: currentRates.date,
       },
+      debt,
+      assignment,
+      savingsAccumulated,
     };
   }
 

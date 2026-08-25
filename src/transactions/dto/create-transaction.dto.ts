@@ -37,6 +37,14 @@ export class CreateTransactionDto {
   @MaxLength(80)
   category: string;
 
+  // Presente cuando esta transacción es un pago hacia una Deuda (ver
+  // DebtsService). Solo tiene sentido con type: 'expense'; el service lo
+  // valida. Opcional: la gran mayoría de transacciones no están ligadas a
+  // ninguna deuda.
+  @IsOptional()
+  @IsString()
+  debtId?: string;
+
   @IsString()
   @IsNotEmpty()
   @MaxLength(500)

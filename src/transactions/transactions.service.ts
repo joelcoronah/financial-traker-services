@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, TransactionType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RatesService } from '../rates/rates.service';
@@ -47,6 +47,7 @@ export class TransactionsService {
     const receipt = file ? await compressReceiptImage(file.buffer) : undefined;
 
     const categoryId = await this.resolveCategoryId(dto.category, dto.type);
+    await this.validateDebtId(dto.debtId, dto.type);
 
     const created = await this.prisma.transaction.create({
       data: {
@@ -58,6 +59,7 @@ export class TransactionsService {
         amountVES,
         category: dto.category,
         categoryId,
+        debtId: dto.debtId,
         description: dto.description,
         paymentMethod: dto.paymentMethod,
         receiptImage: receipt?.base64,
@@ -155,6 +157,10 @@ export class TransactionsService {
         ? await this.resolveCategoryId(dto.category ?? existing.category, dto.type ?? existing.type)
         : undefined;
 
+    if (dto.debtId !== undefined) {
+      await this.validateDebtId(dto.debtId, dto.type ?? existing.type);
+    }
+
     const updated = await this.prisma.transaction.update({
       where: { id },
       data: {
@@ -164,6 +170,9 @@ export class TransactionsService {
         currencyOriginal: dto.currencyOriginal,
         category: dto.category,
         categoryId,
+        // dto.debtId === undefined -> no tocar (Prisma ignora `undefined`
+        // en `data`); null explícito sí desvincula.
+        debtId: dto.debtId,
         description: dto.description,
         paymentMethod: dto.paymentMethod,
         amountVES,
@@ -191,6 +200,21 @@ export class TransactionsService {
     return this.prisma.category
       .findUnique({ where: { name_type: { name: category, type } }, select: { id: true } })
       .then((c) => c?.id ?? null);
+  }
+
+  // Un pago de deuda solo tiene sentido como gasto: si debtId viene seteado
+  // en una transacción de type 'income', el "aporte a deudas" del mes se
+  // ensuciaría restando ingresos por error. También valida que la Deuda
+  // exista (evita un debtId inventado o de una ya borrada).
+  private async validateDebtId(debtId: string | null | undefined, type: TransactionType): Promise<void> {
+    if (!debtId) return;
+    if (type !== 'expense') {
+      throw new BadRequestException('debtId solo es válido en transacciones de tipo expense');
+    }
+    const debt = await this.prisma.debt.findUnique({ where: { id: debtId }, select: { id: true } });
+    if (!debt) {
+      throw new BadRequestException(`Deuda ${debtId} no encontrada`);
+    }
   }
 
   private toResponse(t: TransactionRow): TransactionResponse {
