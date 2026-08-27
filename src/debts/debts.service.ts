@@ -82,7 +82,9 @@ export class DebtsService {
     const payments = await this.prisma.transaction.findMany({
       where: { debtId: id, type: 'expense' },
       select: { id: true, date: true, amountVES: true, description: true },
-      orderBy: { date: 'desc' },
+      // Mismo criterio que TransactionsService.findAll: date desc, y
+      // createdAt desc como desempate para fechas iguales.
+      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
       take: 50,
     });
 

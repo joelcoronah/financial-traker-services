@@ -91,7 +91,10 @@ export class TransactionsService {
     const [items, total] = await this.prisma.$transaction([
       this.prisma.transaction.findMany({
         where,
-        orderBy: { date: 'desc' },
+        // Empate en `date` (mismo día) se rompe por createdAt desc, para que
+        // el orden sea estable entre páginas — sin un segundo criterio,
+        // Postgres no garantiza el orden entre filas con la misma fecha.
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
         skip: (page - 1) * limit,
         take: limit,
         omit: TRANSACTION_OMIT,
