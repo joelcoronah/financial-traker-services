@@ -147,9 +147,10 @@ export class DebtsService {
 
   // Usado por BudgetPlansService/SummaryService para el bloque "deudas" del
   // dashboard y del plan: saldo total pendiente (todas las deudas activas,
-  // a tasa de HOY) + aporte real de un periodo puntual (suma de pagos
-  // vinculados en ese rango, cada uno a SU propia tasa histórica, igual
-  // criterio que el resto de sumas de Transaction en la app).
+  // cada una con SU PROPIA tasa congelada) + aporte real de un periodo
+  // puntual (suma de pagos vinculados en ese rango, cada uno a SU propia
+  // tasa histórica, igual criterio que el resto de sumas de Transaction en
+  // la app).
   async getContributionSummary(from: Date, to: Date) {
     const [activeDebts, payments] = await this.prisma.$transaction([
       this.prisma.debt.findMany({ where: { isActive: true } }),
@@ -160,11 +161,19 @@ export class DebtsService {
     ]);
 
     const paidByDebtId = await this.paidAmountsByDebtId(activeDebts.map((d) => d.id));
-    const currentRates = await this.ratesService.getSnapshotForTransaction();
-    let totalRemainingVES = 0;
+
+    // Cada deuda se convierte con SU PROPIA tasa congelada (rateSnapshot),
+    // nunca la de HOY — mismo criterio que attachProgress. Sumar esas
+    // vistas ya congeladas (en vez de sumar VES y reconvertir el total con
+    // la tasa de hoy) es el mismo patrón que SummaryService.getSummary usa
+    // para transacciones (historicalViews): así "94.68 USDT pendientes" no
+    // flota solo porque el paralelo se mueva, ni siquiera en este agregado.
+    let totalRemainingDebt = emptyAmount();
     for (const debt of activeDebts) {
       const paid = paidByDebtId.get(debt.id) ?? 0;
-      totalRemainingVES += Math.max(debt.totalAmount - paid, 0);
+      const remainingVES = Math.max(debt.totalAmount - paid, 0);
+      const rates = JSON.parse(debt.rateSnapshot) as RateSnapshotData;
+      totalRemainingDebt = addAmounts(totalRemainingDebt, fromVESToAllViews(remainingVES, rates));
     }
 
     let monthContribution = emptyAmount();
@@ -173,7 +182,7 @@ export class DebtsService {
     }
 
     return {
-      totalRemainingDebt: fromVESToAllViews(totalRemainingVES, currentRates),
+      totalRemainingDebt,
       monthContribution,
       activeDebtCount: activeDebts.length,
     };
