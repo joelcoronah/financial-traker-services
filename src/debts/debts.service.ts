@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { CurrencyCode } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RatesService } from '../rates/rates.service';
+import { RateSnapshotData } from '../rates/interfaces/rates.interface';
 import { toVES, fromVESToAllViews } from '../rates/rate-conversion.util';
 import {
   addAmounts,
@@ -20,9 +21,11 @@ export interface DebtProgress {
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
-  // Todo lo de abajo se muestra a la tasa de HOY (no histórica): un saldo
-  // pendiente es "cuánto debo ahora", no un acumulado congelado en el
-  // tiempo como sí lo es amountVES de una Transaction ya ocurrida.
+  // Todo lo de abajo se muestra con la tasa CONGELADA de esta deuda (la de
+  // creación, o la de la última corrección de monto/moneda) — nunca la
+  // tasa de hoy. Igual que Transaction.rateSnapshot: si guardaste "100
+  // USDT" de deuda, sigue mostrando 100 USDT sin importar cuánto se mueva
+  // el paralelo después (ver DebtsService.attachProgress).
   totalAmount: MultiCurrencyAmount;
   paidAmount: MultiCurrencyAmount;
   remainingBalance: MultiCurrencyAmount;
@@ -38,6 +41,9 @@ export class DebtsService {
   ) {}
 
   async create(dto: CreateDebtDto) {
+    // Tasa vigente AHORA, congelada junto con el monto original — igual que
+    // Transaction. A partir de acá, "100 USDT" sigue siendo 100 USDT sin
+    // importar cuánto suba o baje la tasa después (ver attachProgress).
     const rates = await this.ratesService.getSnapshotForTransaction();
     const totalAmount = toVES(dto.totalAmount, dto.currencyOriginal, rates);
     const minPayment = dto.minPayment != null ? toVES(dto.minPayment, dto.currencyOriginal, rates) : null;
@@ -46,8 +52,11 @@ export class DebtsService {
       data: {
         name: dto.name,
         totalAmount,
+        totalAmountOriginal: dto.totalAmount,
         currencyOriginal: dto.currencyOriginal,
         minPayment,
+        minPaymentOriginal: dto.minPayment ?? null,
+        rateSnapshot: JSON.stringify(rates),
       },
     });
   }
@@ -86,10 +95,13 @@ export class DebtsService {
       throw new NotFoundException(`Deuda ${id} no encontrada`);
     }
 
-    // totalAmount/minPayment solo se reconvierten si vienen en el body:
-    // reconvertir siempre usaría currencyOriginal existente + monto viejo
-    // contra la tasa de HOY, moviendo el VES guardado sin que el usuario
-    // haya pedido cambiar nada.
+    // totalAmount/minPayment (y su rateSnapshot) solo se reconvierten si
+    // vienen en el body: reconvertir siempre usaría currencyOriginal
+    // existente + monto viejo contra la tasa de HOY, moviendo el VES
+    // guardado (y el monto original congelado) sin que el usuario haya
+    // pedido cambiar nada. Cuando SÍ vienen, se toma la tasa de ESTE
+    // momento y queda congelada de nuevo hasta la próxima corrección — el
+    // mismo criterio que create(), nunca la tasa de hoy en cada lectura.
     const currency = dto.currencyOriginal ?? existing.currencyOriginal;
     const rates =
       dto.totalAmount != null || dto.minPayment != null || dto.currencyOriginal != null
@@ -111,7 +123,10 @@ export class DebtsService {
         name: dto.name,
         currencyOriginal: dto.currencyOriginal,
         totalAmount,
+        totalAmountOriginal: dto.totalAmount,
         minPayment,
+        minPaymentOriginal: dto.minPayment === null ? null : dto.minPayment,
+        rateSnapshot: rates ? JSON.stringify(rates) : undefined,
         isActive: dto.isActive,
       },
     });
@@ -167,8 +182,11 @@ export class DebtsService {
       id: string;
       name: string;
       totalAmount: number;
+      totalAmountOriginal: number;
       currencyOriginal: CurrencyCode;
       minPayment: number | null;
+      minPaymentOriginal: number | null;
+      rateSnapshot: string;
       isActive: boolean;
       createdAt: Date;
       updatedAt: Date;
@@ -177,11 +195,36 @@ export class DebtsService {
     if (debts.length === 0) return [];
 
     const paidByDebtId = await this.paidAmountsByDebtId(debts.map((d) => d.id));
-    const currentRates = await this.ratesService.getSnapshotForTransaction();
 
     return debts.map((debt) => {
+      // Tasa CONGELADA de esta deuda (creación o última corrección), nunca
+      // la de hoy: reconstruye las 4 vistas de forma consistente entre sí
+      // sin que "100 USDT" empiece a mostrar 97 o 105 según suba o baje el
+      // paralelo. El componente currencyOriginal se pisa con el monto
+      // literal que guardó el usuario, para no depender de un viaje
+      // VES -> currencyOriginal -> VES que podría arrastrar ruido de punto
+      // flotante.
+      const rates = JSON.parse(debt.rateSnapshot) as RateSnapshotData;
       const paidVES = paidByDebtId.get(debt.id) ?? 0;
       const remainingVES = Math.max(debt.totalAmount - paidVES, 0);
+
+      const totalAmount = {
+        ...fromVESToAllViews(debt.totalAmount, rates),
+        [debt.currencyOriginal]: debt.totalAmountOriginal,
+      };
+      const paidAmount = fromVESToAllViews(paidVES, rates);
+      const remainingBalance = {
+        ...fromVESToAllViews(remainingVES, rates),
+        [debt.currencyOriginal]: Math.max(debt.totalAmountOriginal - paidAmount[debt.currencyOriginal], 0),
+      };
+      const minPayment =
+        debt.minPayment != null
+          ? {
+              ...fromVESToAllViews(debt.minPayment, rates),
+              [debt.currencyOriginal]: debt.minPaymentOriginal ?? 0,
+            }
+          : null;
+
       return {
         id: debt.id,
         name: debt.name,
@@ -189,11 +232,11 @@ export class DebtsService {
         isActive: debt.isActive,
         createdAt: debt.createdAt,
         updatedAt: debt.updatedAt,
-        totalAmount: fromVESToAllViews(debt.totalAmount, currentRates),
-        paidAmount: fromVESToAllViews(paidVES, currentRates),
-        remainingBalance: fromVESToAllViews(remainingVES, currentRates),
+        totalAmount,
+        paidAmount,
+        remainingBalance,
         percentPaid: debt.totalAmount > 0 ? Math.min((paidVES / debt.totalAmount) * 100, 100) : 0,
-        minPayment: debt.minPayment != null ? fromVESToAllViews(debt.minPayment, currentRates) : null,
+        minPayment,
       };
     });
   }

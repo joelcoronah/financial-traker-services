@@ -163,17 +163,34 @@ model Debt {
   id   String @id @default(uuid())
   name String
 
-  // Monto original de la deuda, en VES (misma unidad canónica que
-  // Transaction.amountVES). currencyOriginal es solo para que el frontend
-  // sepa en qué moneda mostrarlo por defecto; la conversión a VES se hace
-  // una vez, al crear/editar la deuda, con la tasa vigente en ese momento
-  // (no se congela snapshot porque totalAmount no es un histórico, es una
-  // meta que el usuario puede corregir).
-  totalAmount      Float
-  currencyOriginal CurrencyCode
+  // Monto original de la deuda, TAL CUAL lo ingresó el usuario en
+  // currencyOriginal (ej. 100 USDT) — nunca se recalcula a partir de
+  // totalAmount. Mismo principio que Transaction.amountOriginal: si no
+  // guardáramos esto y solo el VES, mostrar de vuelta "100 USDT" dependería
+  // de dividir por la tasa de HOY, que no es la misma que cuando se guardó
+  // — y "100 USDT" pasaría a mostrar 97, luego 105, etc. cada vez que la
+  // tasa se mueva, sin que el usuario haya tocado nada.
+  totalAmountOriginal Float
+  currencyOriginal    CurrencyCode
 
-  // Pago mínimo mensual sugerido, en VES. Opcional, solo informativo.
-  minPayment Float?
+  // Monto ya convertido a VES usando rateSnapshot (abajo). Es la unidad
+  // canónica para sumar/restar contra los pagos (Transaction.amountVES),
+  // pero NO se usa para mostrar el total en currencyOriginal — para eso
+  // siempre se usa totalAmountOriginal.
+  totalAmount Float
+
+  // JSON serializado: { usdBcv, eurBcv, usdt, date }. Tasa vigente al crear
+  // la deuda, o la última vez que se corrigió totalAmount/minPayment/
+  // currencyOriginal (ver DebtsService.update). Se usa para reconstruir de
+  // forma consistente las otras 3 vistas de moneda de totalAmount/
+  // minPayment/remainingBalance — nunca la tasa de hoy (mismo motivo que
+  // Transaction.rateSnapshot).
+  rateSnapshot String
+
+  // Pago mínimo mensual sugerido, en VES. Mismo patrón que totalAmount/
+  // totalAmountOriginal arriba. Opcional, solo informativo.
+  minPayment         Float?
+  minPaymentOriginal Float?
 
   // false = deuda archivada (ya pagada, o el usuario dejó de trackearla).
   // No se borra por defecto para no perder el historial de pagos ya

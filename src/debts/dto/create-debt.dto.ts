@@ -9,10 +9,12 @@ export class CreateDebtDto {
   name: string;
 
   // Monto original de la deuda, en `currencyOriginal` (ej. 500 USD). Se
-  // convierte a VES UNA vez con la tasa vigente al crear (ver DebtsService)
-  // y esa es la unidad canónica que se guarda — igual que Transaction, pero
-  // sin congelar snapshot: si el usuario corrige el monto después, se
-  // reconvierte con la tasa de ESE momento (no es un histórico).
+  // guarda tal cual (totalAmountOriginal) Y se convierte a VES con la tasa
+  // vigente al crear (ver DebtsService) — igual que Transaction, tasa y
+  // monto original quedan congelados desde ese momento. Si el usuario
+  // corrige el monto después, se reconvierte con la tasa de ESE momento
+  // (no la de creación), pero vuelve a quedar fijo hasta la próxima
+  // corrección — nunca "flota" solo porque la tasa de hoy cambió.
   @Type(() => Number)
   @IsNumber()
   @IsPositive()
